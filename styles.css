@@ -853,3 +853,45 @@ tr.pos-total-row td.pos { color: var(--pos); } tr.pos-total-row td.neg { color: 
 .alloc-donut-wrap { height: 330px; }
 @media (max-width: 768px) { .alloc-donut-wrap { height: 280px; } }
 @media (min-width:769px) and (max-width:1700px){ .pos-table tr > :is(td,th):is(:nth-child(1),:nth-child(4),:nth-child(5)):not([colspan]) { overflow: hidden; max-width: 0; padding-left: 0 !important; padding-right: 0 !important; } }
+
+/* ── Financement en menu déroulant (2026-12-05) ── */
+.funding-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.funding-title { font-size: 10px; font-weight: 600; color: var(--text3); text-transform: uppercase; letter-spacing: .8px; }
+.funding-add { max-width: 280px; padding-top: 5px; padding-bottom: 5px; font-size: 12px; }
+.funding-list { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.funding-chip { display: flex; align-items: center; gap: 7px; padding: 4px 6px 4px 9px; border: 1px solid var(--border2); border-radius: 8px; background: var(--bg2); font-size: 12px; }
+.funding-rank { font-size: 9.5px; font-weight: 700; color: var(--text2); }
+.funding-avail { white-space: nowrap; font-size: 10.5px; color: var(--text3); font-family: var(--mono); }
+.funding-amt { width: 92px !important; flex: none; padding: 3px 6px !important; font-size: 11.5px !important; }
+.funding-amt.auto { color: var(--text3); }
+.funding-amt.over { border-color: var(--neg) !important; }
+.funding-cur { font-size: 9.5px; color: var(--text3); }
+.funding-x { background: none; border: none; color: var(--text3); cursor: pointer; font-size: 15px; line-height: 1; padding: 0 3px; }
+.funding-x:hover { color: var(--neg); }
+.funding-empty { font-size: 11px; color: var(--text3); }
+/* Registre : colonne Compte (2026-12-05) */
+.ledger-acct { white-space: nowrap; }
+.ledger-acct .badge-compte { margin: 0; }
+.ledger-src { display: block; font-size: 10px; color: var(--text3); margin-top: 2px; }
+/* Performance : synthèse + Réalisé (refonte 2026-12-05) */
+.perf-kpis { display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap: 10px; margin: 14px 0 4px; }
+.perf-kpis-real { margin: 0 0 16px; }
+.perf-kpi { background: var(--bg2); border: 1px solid var(--border); border-radius: var(--r); padding: 12px 14px; min-width: 0; }
+.perf-kpi-l { font-size: 11.5px; color: var(--text3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.perf-kpi-v { font-size: 20px; font-weight: 600; color: var(--text); letter-spacing: -0.02em; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.perf-kpi-v.pos { color: var(--pos); } .perf-kpi-v.neg { color: var(--neg); }
+.perf-kpi-s { font-size: 11px; color: var(--text3); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.real-grid { display: grid; grid-template-columns: minmax(0,1.5fr) minmax(0,1fr); gap: 16px; margin-bottom: 16px; }
+.real-grid .card { margin-bottom: 0; }
+.an-sort { cursor: pointer; user-select: none; white-space: nowrap; }
+.an-sort:hover, .an-sort.on { color: var(--text) !important; }
+.an-closed-toggle { margin-left: auto; font-size: 11px; color: var(--text3); font-weight: 400; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; text-transform: none; letter-spacing: 0; }
+.an-closed-toggle input { width: auto; margin: 0; }
+@media (max-width: 1100px) { .perf-kpis { grid-template-columns: repeat(3, minmax(0,1fr)); } .real-grid { grid-template-columns: 1fr; } }
+@media (max-width: 640px) { .perf-kpis { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+/* Attribution : plus de place au tableau (2026-12-05) */
+.an-attr-wrap { grid-template-columns: minmax(0,1fr) minmax(0,2.1fr); }
+.an-attr-table-card .an-table td, .an-attr-table-card .an-table th { padding-left: 9px; padding-right: 9px; }
+.an-attr-table-card .an-share { min-width: 84px; }
+.an-attr-table-card .an-share span { width: 36px; }
+#annual-pnl-body td, #annual-pnl-body th { white-space: nowrap; }

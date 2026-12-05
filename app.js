@@ -309,6 +309,7 @@ async function handleLogin(){
     }
     accessToken=data.access_token;currentUser=data.user;
     localStorage.setItem('nc_token',accessToken);localStorage.setItem('nc_user',JSON.stringify(currentUser));
+    if(data.refresh_token)localStorage.setItem('nc_refresh',data.refresh_token);
     await startApp();
   }catch(e){
     errEl.textContent='Erreur réseau. Vérifie ta connexion.';
@@ -427,7 +428,7 @@ document.addEventListener('DOMContentLoaded',()=>{
 function toggleHamburger(e){e.stopPropagation();const m=document.getElementById('hamburger-menu');m.style.display=m.style.display==='block'?'none':'block';}
 document.addEventListener('click',e=>{if(!e.target.closest('#hamburger-btn')&&!e.target.closest('#hamburger-menu')){const m=document.getElementById('hamburger-menu');if(m)m.style.display='none';}});
 async function handleLogout(){
-  localStorage.removeItem('nc_token');localStorage.removeItem('nc_user');
+  localStorage.removeItem('nc_token');localStorage.removeItem('nc_user');localStorage.removeItem('nc_refresh');
   accessToken=null;currentUser=null;positions=[];trades=[];cash=0;portfolioHistory=[];strategies=[];lastKnownUpdatedAt=null;
   // Détruire toutes les instances Chart.js pour éviter les conflits à la reconnexion
   [perfChart,allocChart,allocSymChart,allocCatChart,allocCatDashChart,assetPerfChart,assetPerfDashChart,pnlBarChart,cashAllocChart,celiChart,celiappChart,cryptoAllocChart,sectorVarChart,cashLotsChart].forEach(c=>{try{if(c)c.destroy();}catch(e){}});
@@ -440,6 +441,48 @@ async function handleLogout(){
 
 // ─── DATA ────────────────────────────────────────────────────────
 function sbHeaders(){return{'Content-Type':'application/json','apikey':SB_KEY,'Authorization':`Bearer ${accessToken}`};}
+// ─── SESSION SUPABASE (fix 2026-12-05) ───────────────────────────────────────────
+// Bug : le jeton d'accès Supabase expire après ~1 h et n'était JAMAIS renouvelé. Passé ce délai,
+// chaque PATCH de saveData() recevait un 401, traité à tort comme un « conflit » : la transaction
+// restait affichée mais n'était jamais écrite (« ça refuse de sauvegarder »). On garde maintenant
+// le refresh_token, on renouvelle le jeton avant qu'il expire, et on réessaie une fois sur 401.
+function jwtExpMs(t){try{return JSON.parse(atob(String(t).split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).exp*1000;}catch(e){return 0;}}
+let _refreshPromise=null;
+async function ensureFreshToken(force){
+  if(!accessToken)return false;
+  if(!force&&jwtExpMs(accessToken)-Date.now()>120000)return true;
+  if(_refreshPromise)return _refreshPromise; // un seul renouvellement à la fois (le refresh_token est à usage unique)
+  const rt=localStorage.getItem('nc_refresh');
+  if(!rt)return false;
+  _refreshPromise=(async()=>{
+    try{
+      const data=await authFetch('token?grant_type=refresh_token',{refresh_token:rt});
+      if(!data||!data.access_token)return false;
+      accessToken=data.access_token;
+      localStorage.setItem('nc_token',accessToken);
+      if(data.refresh_token)localStorage.setItem('nc_refresh',data.refresh_token);
+      if(data.user){currentUser=data.user;localStorage.setItem('nc_user',JSON.stringify(currentUser));}
+      return true;
+    }catch(e){return false;}
+  })();
+  try{return await _refreshPromise;}finally{_refreshPromise=null;}
+}
+// fetch vers l'API REST Supabase : jeton renouvelé au besoin, 1 nouvel essai si 401.
+async function sbFetch(url,opts){
+  opts=opts||{};
+  const withAuth=()=>{const h={...(opts.headers||{})};if(h.Authorization||h.authorization){delete h.authorization;h.Authorization=`Bearer ${accessToken}`;}return{...opts,headers:h};};
+  await ensureFreshToken(false);
+  let res=await fetch(url,withAuth());
+  if(res.status===401&&await ensureFreshToken(true))res=await fetch(url,withAuth());
+  return res;
+}
+let _sessionExpiredShown=false;
+function handleSessionExpired(){
+  if(_sessionExpiredShown)return;_sessionExpiredShown=true;
+  alert('Ta session a expiré : la dernière opération n\'a PAS été sauvegardée.\n\nReconnecte-toi, puis refais-la.');
+  handleLogout();
+  setTimeout(()=>{_sessionExpiredShown=false;},1000);
+}
 function showSaving(){const el=document.getElementById('saving-indicator');el.classList.add('visible');setTimeout(()=>el.classList.remove('visible'),2000);}
 let _savePending=false;
 // Contrôle de concurrence optimiste : on ne PATCH la ligne user_data que si son updated_at
@@ -469,17 +512,32 @@ async function saveData(){
     const guard=lastKnownUpdatedAt?`&updated_at=eq.${encodeURIComponent(lastKnownUpdatedAt)}`:'';
     let res;
     try{
-      res=await fetch(`${SB_URL}/rest/v1/user_data?user_id=eq.${currentUser.id}${guard}`,{method:'PATCH',headers:{...sbHeaders(),'Prefer':'return=representation'},body:JSON.stringify(payload)});
+      res=await sbFetch(`${SB_URL}/rest/v1/user_data?user_id=eq.${currentUser.id}${guard}`,{method:'PATCH',headers:{...sbHeaders(),'Prefer':'return=representation'},body:JSON.stringify(payload)});
     }catch(networkErr){
       // Avant ce fix : une exception fetch ici remontait non-catchée hors de saveData(),
       // empêchant le code appelant (ex: fermeture de modal) de s'exécuter, SANS AUCUN
       // signal visible pour l'utilisateur — cause probable de cotisations 'perdues'.
       console.error('[saveData] Échec réseau:',networkErr);
       showSaveError();
+      alert('Échec réseau : la dernière opération n\'est PAS enregistrée. Vérifie ta connexion et recharge la page.');
       return false;
     }
-    const rows=res.ok?await res.json().catch(()=>[]):[];
-    if(res.ok&&rows.length>0){
+    if(res.status===401||res.status===403){
+      // Session expirée et non renouvelable : ce n'est PAS un conflit, rien n'a été écrit.
+      console.error('[saveData] Session refusée:',res.status);
+      handleSessionExpired();
+      return false;
+    }
+    if(!res.ok){
+      // Erreur serveur / requête invalide (avant : traité comme un conflit -> rechargement silencieux).
+      let msg='';try{msg=(await res.text()).slice(0,300);}catch(e){}
+      console.error('[saveData] Erreur Supabase',res.status,msg);
+      showSaveError();
+      alert(`La sauvegarde a échoué (Supabase ${res.status}) : la dernière opération n'est PAS enregistrée.\n${msg}\n\nRecharge la page avant de continuer.`);
+      return false;
+    }
+    const rows=await res.json().catch(()=>[]);
+    if(rows.length>0){
       lastKnownUpdatedAt=nowIso;showSaving();
       if(typeof auditOnSaved==='function'){try{auditOnSaved();}catch(e){}}
       return true;
@@ -487,11 +545,12 @@ async function saveData(){
       // Conflit détecté : quelqu'un d'autre a modifié la ligne depuis notre dernier chargement.
       // Notre payload n'a PAS été écrit — l'état local va être remplacé par celui du serveur.
       await handleSaveConflict();
+      alert('La dernière opération n\'a PAS été enregistrée : tes données avaient été modifiées ailleurs entre-temps (autre appareil, ou synchro automatique des dividendes).\n\nLes données à jour ont été rechargées : refais l\'opération.');
       return false;
     }else{
       // Aucune ligne existante (nouvel utilisateur) : la créer.
       try{
-        const createRes=await fetch(`${SB_URL}/rest/v1/user_data`,{method:'POST',headers:{...sbHeaders(),'Prefer':'resolution=merge-duplicates,return=minimal'},body:JSON.stringify(payload)});
+        const createRes=await sbFetch(`${SB_URL}/rest/v1/user_data`,{method:'POST',headers:{...sbHeaders(),'Prefer':'resolution=merge-duplicates,return=minimal'},body:JSON.stringify(payload)});
         if(!createRes.ok){console.error('[saveData] Création user_data échouée:',createRes.status);showSaveError();return false;}
       }catch(networkErr){
         console.error('[saveData] Échec réseau (création):',networkErr);
@@ -528,7 +587,7 @@ function showSaveError(){
 }
 async function loadData(){
   if(!currentUser||!accessToken)return;
-  const res=await fetch(`${SB_URL}/rest/v1/user_data?user_id=eq.${currentUser.id}&select=*`,{headers:sbHeaders()});
+  const res=await sbFetch(`${SB_URL}/rest/v1/user_data?user_id=eq.${currentUser.id}&select=*`,{headers:sbHeaders()});
   if(!res.ok)return;
   clearUndo(); // état rechargé depuis le serveur -> plus d'annulation possible sur l'ancien état
   const data=await res.json();
@@ -585,7 +644,7 @@ async function saveWatchlistToSupabase(){
   if(!currentUser||!accessToken)return;
   try{
     const nowIso=new Date().toISOString();
-    const res=await fetch(`${SB_URL}/rest/v1/user_data?user_id=eq.${currentUser.id}`,{
+    const res=await sbFetch(`${SB_URL}/rest/v1/user_data?user_id=eq.${currentUser.id}`,{
       method:'PATCH',headers:{...sbHeaders(),'Prefer':'return=representation'},
       body:JSON.stringify({watchlist:JSON.stringify(watchlist),updated_at:nowIso})
     });
@@ -609,7 +668,7 @@ async function saveWatchlistToSupabase(){
 async function loadStrategies(){
   if(!currentUser||!accessToken)return;
   try{
-    const res=await fetch(`${SB_URL}/rest/v1/strategies?user_id=eq.${currentUser.id}&order=created_at.desc&select=*`,{headers:sbHeaders()});
+    const res=await sbFetch(`${SB_URL}/rest/v1/strategies?user_id=eq.${currentUser.id}&order=created_at.desc&select=*`,{headers:sbHeaders()});
     if(!res.ok){strategies=[];return;}
     strategies=await res.json()||[];
   }catch(e){strategies=[];}
@@ -623,9 +682,9 @@ async function saveStrategy(strat){
   try{
     let res;
     if(strat.id){
-      res=await fetch(`${SB_URL}/rest/v1/strategies?id=eq.${strat.id}`,{method:'PATCH',headers:{...sbHeaders(),'Prefer':'return=representation'},body:JSON.stringify(payload)});
+      res=await sbFetch(`${SB_URL}/rest/v1/strategies?id=eq.${strat.id}`,{method:'PATCH',headers:{...sbHeaders(),'Prefer':'return=representation'},body:JSON.stringify(payload)});
     }else{
-      res=await fetch(`${SB_URL}/rest/v1/strategies`,{method:'POST',headers:{...sbHeaders(),'Prefer':'return=representation'},body:JSON.stringify(payload)});
+      res=await sbFetch(`${SB_URL}/rest/v1/strategies`,{method:'POST',headers:{...sbHeaders(),'Prefer':'return=representation'},body:JSON.stringify(payload)});
     }
     if(!res.ok){
       const errText=await res.text();
@@ -639,7 +698,7 @@ async function saveStrategy(strat){
 async function deleteStrategy(id){
   if(!currentUser||!accessToken)return false;
   try{
-    await fetch(`${SB_URL}/rest/v1/strategies?id=eq.${id}`,{method:'DELETE',headers:sbHeaders()});
+    await sbFetch(`${SB_URL}/rest/v1/strategies?id=eq.${id}`,{method:'DELETE',headers:sbHeaders()});
     strategies=strategies.filter(s=>s.id!==id);
     return true;
   }catch(e){return false;}
@@ -1391,7 +1450,7 @@ async function togglePalierExecuted(stratId,planType,idx){
 async function loadPortfolioHistory(){
   if(!currentUser||!accessToken)return;
   try{
-    const res=await fetch(`${SB_URL}/rest/v1/portfolio_history?user_id=eq.${currentUser.id}&order=date.asc&select=date,value,currency`,{headers:sbHeaders()});
+    const res=await sbFetch(`${SB_URL}/rest/v1/portfolio_history?user_id=eq.${currentUser.id}&order=date.asc&select=date,value,currency`,{headers:sbHeaders()});
     if(!res.ok)return;
     const data=await res.json();
     portfolioHistory=(data||[]).map(r=>{
@@ -1413,7 +1472,7 @@ async function saveSnapshot(valueCAD){
   try{
     // INSERT uniquement si pas de ligne existante (ignore-duplicates préserve le cron 22h)
     // → 1 seul appel Supabase au lieu de SELECT+PATCH
-    const r=await fetch(`${SB_URL}/rest/v1/portfolio_history`,{method:'POST',headers:{...sbHeaders(),'Prefer':'resolution=ignore-duplicates,return=minimal'},body:JSON.stringify({user_id:currentUser.id,date:today,value:valueInCurrency,currency:accountCurrency,updated_at:new Date().toISOString()})});
+    const r=await sbFetch(`${SB_URL}/rest/v1/portfolio_history`,{method:'POST',headers:{...sbHeaders(),'Prefer':'resolution=ignore-duplicates,return=minimal'},body:JSON.stringify({user_id:currentUser.id,date:today,value:valueInCurrency,currency:accountCurrency,updated_at:new Date().toISOString()})});
     if(r.status===201){
       // Mettre à jour le cache local
       const idxLocal=portfolioHistory.findIndex(h=>h.date===today);
@@ -1441,7 +1500,7 @@ async function fetchFxRate(cur){if(cur==='USD')return 1;try{const res=await fetc
 async function setCurrency(cur){
   accountCurrency=cur;
   // Sauvegarder dans Supabase user_data si connecté
-  if(currentUser&&accessToken){try{const nowIso=new Date().toISOString();await fetch(`${SB_URL}/rest/v1/user_data?user_id=eq.${currentUser.id}`,{method:'PATCH',headers:sbHeaders(),body:JSON.stringify({currency:cur,updated_at:nowIso})});lastKnownUpdatedAt=nowIso;}catch(e){}}
+  if(currentUser&&accessToken){try{const nowIso=new Date().toISOString();await sbFetch(`${SB_URL}/rest/v1/user_data?user_id=eq.${currentUser.id}`,{method:'PATCH',headers:sbHeaders(),body:JSON.stringify({currency:cur,updated_at:nowIso})});lastKnownUpdatedAt=nowIso;}catch(e){}}
   localStorage.setItem('nc_currency',cur);
   fxRate=await fetchFxRate(cur);
   // Mettre à jour le cache live pour toutes les devises de positions
@@ -2587,7 +2646,7 @@ async function startApp(){
     const initialValueCAD=positions.reduce((s,p)=>s+toUSD((p.shares||0)*p.current,getPosCurrency(p)),0)*fxRate+cash;
     await saveSnapshot(initialValueCAD);
     if(firstTradeDate<today){
-      await fetch(`${SB_URL}/rest/v1/portfolio_history`,{method:'POST',headers:{...sbHeaders(),'Prefer':'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({user_id:currentUser.id,date:firstTradeDate,value:parseFloat(initialValueCAD.toFixed(2)),currency:accountCurrency,updated_at:new Date().toISOString()})});
+      await sbFetch(`${SB_URL}/rest/v1/portfolio_history`,{method:'POST',headers:{...sbHeaders(),'Prefer':'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({user_id:currentUser.id,date:firstTradeDate,value:parseFloat(initialValueCAD.toFixed(2)),currency:accountCurrency,updated_at:new Date().toISOString()})});
       await loadPortfolioHistory();
     }
   }
@@ -2657,8 +2716,19 @@ window.addEventListener('DOMContentLoaded',async()=>{
     }
   }
   const token=localStorage.getItem('nc_token'),user=localStorage.getItem('nc_user');
-  if(token&&user){try{const res=await fetch(`${SB_URL}/auth/v1/user`,{headers:{'apikey':SB_KEY,'Authorization':`Bearer ${token}`}});if(res.ok){accessToken=token;currentUser=JSON.parse(user);await startApp();return;}}catch(e){}}
-  localStorage.removeItem('nc_token');localStorage.removeItem('nc_user');document.getElementById('auth-screen').style.display='flex';
+  // Sans refresh_token (sessions ouvertes avant le fix du 2026-12-05), on redemande une connexion
+  // une seule fois : sinon la session expirerait encore au bout d'une heure.
+  if(token&&user&&localStorage.getItem('nc_refresh')){
+    try{
+      accessToken=token;currentUser=JSON.parse(user);
+      if(await ensureFreshToken(false)){
+        const res=await fetch(`${SB_URL}/auth/v1/user`,{headers:{'apikey':SB_KEY,'Authorization':`Bearer ${accessToken}`}});
+        if(res.ok){await startApp();return;}
+      }
+    }catch(e){}
+    accessToken=null;currentUser=null;
+  }
+  localStorage.removeItem('nc_token');localStorage.removeItem('nc_user');localStorage.removeItem('nc_refresh');document.getElementById('auth-screen').style.display='flex';
 });
 
 // ─── LOGIQUE ──────────────────────────────────────────────────────
@@ -3330,7 +3400,7 @@ function ledgerMonthRow(ym,list){
   if(nSales)bits.push(`P&L réalisé <b class="${pnl>=0?'pos':'neg'}" data-sensitive>${pnl>=0?'+':'-'}${fmtAmtRound(Math.abs(pnl))}</b>`);
   if(Math.abs(dep)>0.005)bits.push(`Dépôts nets <b data-sensitive>${dep>=0?'+':'-'}${fmtAmtRound(Math.abs(dep))}</b>`);
   if(div>0.005)bits.push(`Dividendes <b data-sensitive>+${fmtAmt(div)}</b>`);
-  return`<tr class="ledger-month"><td colspan="8"><div class="ledger-month-inner"><span class="ledger-month-name">${name}<span class="ledger-month-year">${y}</span></span><span class="ledger-month-meta">${bits.join('<span class="ledger-sep">·</span>')}</span></div></td></tr>`;
+  return`<tr class="ledger-month"><td colspan="9"><div class="ledger-month-inner"><span class="ledger-month-name">${name}<span class="ledger-month-year">${y}</span></span><span class="ledger-month-meta">${bits.join('<span class="ledger-sep">·</span>')}</span></div></td></tr>`;
 }
 function renderHistory(){
   populateHistFilters();
@@ -3341,33 +3411,36 @@ function renderHistory(){
     // est conservé pour les transactions du même jour).
     .map((t,i)=>({t,i})).sort((a,b)=>(b.t.date||'').localeCompare(a.t.date||'')||a.i-b.i).map(x=>x.t);
   const byMonth=new Map();filtered.forEach(t=>{const k=(t.date||'').slice(0,7);if(!byMonth.has(k))byMonth.set(k,[]);byMonth.get(k).push(t);});
+  // Colonne « Compte » (2026-12-05) : l'app est organisée par compte (cash, provenance), mais le
+  // registre n'affichait le compte que pour les dépôts/retraits. Achats : compte de détention, et
+  // le(s) compte(s) d'où vient le cash s'il diffère (← Comptant (CAD)). Transferts : source → destination.
+  const acctCell=(a,extra)=>`<td class="ledger-acct">${a?`<span class="badge-compte ${getAcctClass(a)}">${escapeHtml(a)}</span>`:'<span style="color:var(--text3);">—</span>'}${extra||''}</td>`;
+  const routeCell=(f,to)=>`<td class="ledger-acct"><span class="badge-compte">${escapeHtml(f||'?')} → ${escapeHtml(to||'?')}</span></td>`;
+  const dash='<td style="color:var(--text3);">—</td>';
+  const noteOf=t=>t.note?`<span style="font-size:10px;color:var(--text3);margin-left:4px;" title="${escapeHtml(t.note)}">note</span>`:'';
   const rowHtml=t=>{
     if(t.type==='Dépôt'||t.type==='Retrait'){
-      const isDeposit=t.type==='Dépôt',color='var(--text)';
-      const bs='';
-      const acctBadge=t.accountType?`<span class="badge-compte" style="margin-left:4px;">${t.accountType}</span>`:'';
-      const noteTip=t.note?`<span style="font-size:10px;color:var(--text3);margin-left:4px;" title="${escapeHtml(t.note)}">note</span>`:'';
-      // cash déjà en CAD depuis migration v2
-      return`<tr style="opacity:0.85;"><td>${t.date}</td><td class="sym" style="color:var(--text3);">—</td><td><span class="badge" style="${bs}">${t.type}</span>${acctBadge}${noteTip}</td><td style="color:var(--text3);">—</td><td style="color:${color};">${isDeposit?'+':'-'}${fmtAmt(t.size)}</td><td style="color:var(--text2);">${fmtAmtRound(t.montantFinal)} cash</td><td style="color:var(--text3);">—</td><td style="color:var(--text3);">—</td></tr>`;
+      const isDeposit=t.type==='Dépôt';
+      const amtTxt=t.originalAmt!=null&&t.originalCurrency&&t.originalCurrency!==accountCurrency?` <span style="color:var(--text3);font-size:10.5px;">(${fmtAmt(t.originalAmt)} ${t.originalCurrency})</span>`:'';
+      return`<tr style="opacity:0.85;"><td>${t.date}</td><td class="sym" style="color:var(--text3);">—</td><td><span class="badge">${t.type}</span>${noteOf(t)}</td>${acctCell(t.accountType)}${dash}<td>${isDeposit?'+':'-'}${fmtAmt(t.size)}${amtTxt}</td><td style="color:var(--text2);">${fmtAmtRound(t.montantFinal)} cash</td>${dash}${dash}</tr>`;
     }else if(t.type==='Transfert'){
-      const noteTip=t.note?`<span style="font-size:10px;color:var(--text3);margin-left:4px;" title="${escapeHtml(t.note)}">note</span>`:'';
-      const route=`<span class="badge-compte" style="margin-left:4px;">${escapeHtml(t.fromAccount||t.accountType||'?')} → ${escapeHtml(t.toAccount||'?')}</span>`;
       const amtTxt=t.originalAmt!=null&&t.originalCurrency?fmtC(t.originalAmt,t.originalCurrency):fmtAmt(t.size);
-      return`<tr style="opacity:0.9;"><td>${t.date}</td><td class="sym" style="color:var(--text3);">—</td><td><span class="badge badge-transfert">Transfert</span>${route}${noteTip}</td><td style="color:var(--text3);">—</td><td>${amtTxt}</td><td style="color:var(--text2);">${fmtAmtRound(t.montantFinal)} cash</td><td style="color:var(--text3);">—</td><td style="color:var(--text3);">—</td></tr>`;
+      return`<tr style="opacity:0.9;"><td>${t.date}</td><td class="sym" style="color:var(--text3);">—</td><td><span class="badge badge-transfert">Transfert</span>${noteOf(t)}</td>${routeCell(t.fromAccount||t.accountType,t.toAccount)}${dash}<td>${amtTxt}</td><td style="color:var(--text2);">${fmtAmtRound(t.montantFinal)} cash</td>${dash}${dash}</tr>`;
     }else if(t.type==='TransfertActif'){
-      const route=`<span class="badge-compte" style="margin-left:4px;">${escapeHtml(t.fromAccount||t.account||'?')} → ${escapeHtml(t.toAccount||'?')}</span>`;
-      return`<tr style="opacity:0.9;"><td>${t.date}</td><td class="sym">${escapeHtml(t.symbol||'—')}</td><td><span class="badge badge-transfert">Transfert d'actif</span>${route}</td><td style="color:var(--text3);">${fmtPrice(t.price)}</td><td>${fmtC(t.size,t.currency)}</td><td style="color:var(--text2);">${(t.shares||0).toLocaleString('fr-FR',{maximumFractionDigits:6})} shares</td><td style="color:var(--text3);">—</td><td style="color:var(--text3);">—</td></tr>`;
+      return`<tr style="opacity:0.9;"><td>${t.date}</td><td class="sym">${escapeHtml(t.symbol||'—')}</td><td><span class="badge badge-transfert">Transfert d'actif</span></td>${routeCell(t.fromAccount||t.account,t.toAccount)}<td style="color:var(--text3);">${fmtPrice(t.price)}</td><td>${fmtC(t.size,t.currency)}</td><td style="color:var(--text2);">${(t.shares||0).toLocaleString('fr-FR',{maximumFractionDigits:6})} shares</td>${dash}${dash}</tr>`;
     }else if(t.type==='Vente'){
       const profit=t.profit||0;const profitDisp=toUSD(profit,getTradeCurrency(t));totalPnl+=profitDisp;profitDisp>0?wins++:losses++;
       const cls=profitDisp>=0?'pos':'neg',roi=t.size>0?(profit/t.size)*100:0,isDca=t.dcaCount&&t.dcaCount>1;
-      return`<tr><td>${t.date}</td><td class="sym">${t.symbol}${isDca?'<span class="badge-dca">DCA×'+t.dcaCount+'</span>':''}</td><td><span class="badge badge-vente">Vente</span></td><td style="color:var(--text3);">${fmtPrice(t.avgEntry||t.price)} → ${fmtPrice(t.price)}</td><td>${fmtC(t.size,t.currency)}</td><td>${fmtC(t.montantFinal||t.size+profit,t.currency)}</td><td class="${cls}">${fmtCpnl(profit,t.currency)}</td><td>${fmtPct(roi)}</td></tr>`;
+      return`<tr><td>${t.date}</td><td class="sym">${escapeHtml(t.symbol)}${isDca?'<span class="badge-dca">DCA×'+t.dcaCount+'</span>':''}</td><td><span class="badge badge-vente">Vente</span></td>${acctCell(t.account||t.accountType)}<td style="color:var(--text3);">${fmtPrice(t.avgEntry||t.price)} → ${fmtPrice(t.price)}</td><td>${fmtC(t.size,t.currency)}</td><td>${fmtC(t.montantFinal||t.size+profit,t.currency)}</td><td class="${cls}">${fmtCpnl(profit,t.currency)}</td><td>${fmtPct(roi)}</td></tr>`;
     }else if(t.type==='Dividende'){
-      const acctBadge=t.accountType?`<span class="badge-compte" style="margin-left:4px;">${escapeHtml(t.accountType)}</span>`:'';
-      const noteTip=t.note?`<span style="font-size:10px;color:var(--text3);margin-left:4px;" title="${escapeHtml(t.note)}">note</span>`:'';
-      return`<tr style="opacity:0.85;"><td>${t.date}</td><td class="sym">${escapeHtml(t.symbol||'—')}</td><td><span class="badge badge-div">Dividende</span>${acctBadge}${noteTip}</td><td style="color:var(--text3);">—</td><td style="color:var(--text2);">${fmtC(t.size,t.currency)}</td><td style="color:var(--text3);">—</td><td style="color:var(--text3);">—</td><td style="color:var(--text3);">—</td></tr>`;
-    }else{return`<tr><td>${t.date}</td><td class="sym">${t.symbol}</td><td><span class="badge badge-achat">Achat</span></td><td>${fmtPrice(t.price)}</td><td>${fmtC(t.size,t.currency)}</td><td style="color:var(--text3);">—</td><td style="color:var(--text3);">—</td><td style="color:var(--text3);">—</td></tr>`;}
+      return`<tr style="opacity:0.85;"><td>${t.date}</td><td class="sym">${escapeHtml(t.symbol||'—')}</td><td><span class="badge badge-div">Dividende</span>${noteOf(t)}</td>${acctCell(t.accountType||t.account)}${dash}<td style="color:var(--text2);">${fmtC(t.size,t.currency)}</td>${dash}${dash}${dash}</tr>`;
+    }else{
+      const src=(t.funding||[]).map(f=>f.account).filter(a=>a&&a!==t.account);
+      const extra=src.length?`<span class="ledger-src" title="Cash prélevé de : ${escapeHtml((t.funding||[]).map(f=>f.account+' '+fmtAmt(f.srcAmount??f.amount)+' '+(f.srcCurrency||f.currency||'')).join(' + '))}">← ${escapeHtml(src.join(' + '))}</span>`:'';
+      return`<tr><td>${t.date}</td><td class="sym">${escapeHtml(t.symbol)}</td><td><span class="badge badge-achat">Achat</span></td>${acctCell(t.account,extra)}<td>${fmtPrice(t.price)}</td><td>${fmtC(t.size,t.currency)}</td>${dash}${dash}${dash}</tr>`;
+    }
   };
-  tbody.innerHTML=[...byMonth.entries()].map(([ym,list])=>ledgerMonthRow(ym,list)+list.map(rowHtml).join('')).join('')||'<tr><td colspan="8" class="empty">Aucune transaction</td></tr>';
+  tbody.innerHTML=[...byMonth.entries()].map(([ym,list])=>ledgerMonthRow(ym,list)+list.map(rowHtml).join('')).join('')||'<tr><td colspan="9" class="empty">Aucune transaction</td></tr>';
   const cls=totalPnl>=0?'pos':'neg';
   const sumEl=document.getElementById('hist-summary-inline');
   if(sumEl)sumEl.textContent=`${wins+losses} ventes fermées`;
@@ -3393,7 +3466,7 @@ function renderAnnualPnl(){
     if(pCAD>byYear[yr].best){byYear[yr].best=pCAD;byYear[yr].bestSymbol=t.symbol||'—';}
   });
   const years=Object.keys(byYear).sort((a,b)=>b-a);
-  el.innerHTML=`<table style="min-width:550px;"><thead><tr>
+  el.innerHTML=`<table style="width:100%;"><thead><tr>
     <th>Année</th><th>Trades</th><th>P&L réalisé (CAD)</th><th>Win rate</th><th>Meilleur trade</th>
   </tr></thead><tbody>${years.map(yr=>{
     const d=byYear[yr],cls=d.pnlCAD>=0?'pos':'neg',wr=d.count>0?d.wins/d.count*100:0;
@@ -3545,6 +3618,7 @@ function setFundingAmount(account,val){
   renderFundingUI(account);
 }
 function resetFundingAuto(){fundingManual={};renderFundingUI();}
+function onFundingAdd(sel){const a=sel.value;if(!a)return;if(!fundingOrder.includes(a)){fundingTouched=true;fundingOrder.push(a);}renderFundingUI();}
 // « Tout le cash » : achète pour la totalité du cash des comptes sélectionnés.
 function useAllFundingCash(){
   const price=parseFloat(document.getElementById('f-entry').value);
@@ -3570,27 +3644,33 @@ function renderFundingUI(focusAccount){
   const{currency,size}=getFormPurchase();
   const accounts=getFundingCandidates();
   const holding=document.getElementById('f-account')?.value||'';
-  // Candidats : comptes avec du cash + compte de détention + comptes déjà sélectionnés
-  // Comptes cochés d'abord (dans l'ordre #1, #2…), puis les autres par cash décroissant.
-  const others=Object.keys(accounts).filter(a=>availableIn(accounts[a],'CAD')>0.005&&!fundingOrder.includes(a)).sort((a,b)=>availableIn(accounts[b],'CAD')-availableIn(accounts[a],'CAD'));
-  const names=[...new Set([...fundingOrder,...(holding&&!fundingOrder.includes(holding)?[holding]:[]),...others].filter(Boolean))];
+  // Menu déroulant (demande de Cédric 2026-12-05) : au lieu d'afficher tous les comptes d'un coup,
+  // un <select> liste les comptes avec leur cash ; seuls les comptes choisis (#1, #2…) s'affichent.
+  const nativeTxt=a=>{const st=accounts[a];return st?(_fmtLotsNative2([...st.principal,...st.profit])||'0,00 $'):'0,00 $';};
+  const pool=Object.keys(accounts).filter(a=>availableIn(accounts[a],'CAD')>0.005).sort((x,y)=>availableIn(accounts[y],'CAD')-availableIn(accounts[x],'CAD'));
+  if(holding&&!pool.includes(holding))pool.unshift(holding);
+  const sel=document.getElementById('funding-add');
+  if(sel){
+    const free=pool.filter(a=>!fundingOrder.includes(a));
+    sel.innerHTML=`<option value="">${free.length?(fundingOrder.length?'+ Ajouter un compte…':'Choisir un compte…'):'Aucun autre compte avec du cash'}</option>`+
+      free.map(a=>`<option value="${escapeHtml(a)}">${escapeHtml(a)} — ${escapeHtml(nativeTxt(a))}</option>`).join('');
+    sel.value='';sel.disabled=!free.length;
+  }
   const alloc=computeFundingAllocation(size,currency,fundingOrder,fundingManual,accounts);
   const byAcct={};alloc.rows.forEach(r=>byAcct[r.account]=r);
-  box.innerHTML=names.length?names.map(a=>{
-    const st=accounts[a];
-    const sel=fundingOrder.indexOf(a);
+  box.innerHTML=fundingOrder.length?fundingOrder.map((a,i)=>{
     const r=byAcct[a];
-    const native=st?_fmtLotsNative2([...st.principal,...st.profit]):'';
-    const availCur=availableIn(st,currency);
+    const availCur=availableIn(accounts[a],currency);
     const over=r&&r.amount>availCur+0.01;
-    return `<div class="funding-item${sel>=0?' sel':''}" style="display:flex;align-items:center;gap:8px;padding:5px 8px;border:1px solid ${sel>=0?'var(--blue)':'var(--border2)'};border-radius:8px;background:var(--bg3);">
-      <input type="checkbox" ${sel>=0?'checked':''} onchange="toggleFundingAccount('${escapeJsAttr(a)}')" style="width:auto;margin:0;" />
-      ${sel>=0?`<span style="font-size:9px;color:var(--blue);font-weight:700;">#${sel+1}</span>`:''}
+    return `<div class="funding-chip">
+      <span class="funding-rank">#${i+1}</span>
       <span class="badge-dca ${getAcctClass(a)}" style="margin:0;">${escapeHtml(a)}</span>
-      <span style="font-size:10px;color:var(--text3);font-family:var(--mono);" title="≈ ${fmtAmt(availCur)} ${currency}">${native||'0,00 $'}</span>
-      ${sel>=0?`<input type="number" step="any" value="${r?r.amount.toFixed(2):''}" onchange="setFundingAmount('${escapeJsAttr(a)}',this.value)" style="width:90px;padding:3px 6px;font-size:11px;${over?'border-color:var(--red);':''}${fundingManual[a]!=null?'':'color:var(--text3);'}" title="${fundingManual[a]!=null?'Montant manuel':'Montant auto'} (${currency})" /> <span style="font-size:9px;color:var(--text3);">${currency}</span>`:''}
+      <span class="funding-avail" title="≈ ${fmtAmt(availCur)} ${currency} disponible">${escapeHtml(nativeTxt(a))}</span>
+      <input type="number" step="any" value="${r?r.amount.toFixed(2):''}" onchange="setFundingAmount('${escapeJsAttr(a)}',this.value)" class="funding-amt${over?' over':''}${fundingManual[a]!=null?'':' auto'}" title="${fundingManual[a]!=null?'Montant manuel':'Montant auto'} (${currency})" />
+      <span class="funding-cur">${currency}</span>
+      <button type="button" class="funding-x" onclick="toggleFundingAccount('${escapeJsAttr(a)}')" title="Retirer ce compte">×</button>
     </div>`;
-  }).join(''):'<span style="font-size:11px;color:var(--text3);">Aucun compte avec du cash — choisis un Compte ou fais un dépôt.</span>';
+  }).join(''):'<span class="funding-empty">Aucun compte choisi — choisis le compte d\'où vient le cash.</span>';
   const st=document.getElementById('funding-status');
   if(st){
     if(!size){st.innerHTML='';}
@@ -3684,19 +3764,80 @@ function setCashType(type){
   if(lbl)lbl.textContent=type==='transfert'?'Du compte':'Type de compte';
   const title=document.querySelector('#cash-modal-overlay .modal-title');
   if(title)title.textContent=type==='transfert'?'Transférer du cash entre comptes':'Modifier le cash disponible';
+  const maxBtn=document.getElementById('cash-max-btn');if(maxBtn)maxBtn.style.display=type==='depot'?'none':'inline-block';
+  populateCashAccountSelects();
+  updateCashPreview();
+}
+// ─── Comptes du popup cash avec leur solde + bouton Max (demande de Cédric 2026-12-05) ──────
+const CASH_MODAL_ACCOUNTS=['CELI (CAD)','CELI (USD)','CELIAPP (CAD)','CELIAPP (USD)','REER','REEE','Comptant (CAD)','Comptant (USD)','Marge','Coinbase','Binance','Kraken','Bitget','Kucoin','Ledger Nano S Plus','Autre'];
+function _cashModalAccounts(){try{return reconstructCashLots(true).accounts||{};}catch(e){return{};}}
+function _acctCashTxt(st){const t=st?_fmtLotsNative2([...st.principal,...st.profit]):'';return t||'vide';}
+function populateCashAccountSelects(){
+  const accounts=_cashModalAccounts();
+  const extra=Object.keys(accounts).filter(a=>!CASH_MODAL_ACCOUNTS.includes(a)&&availableIn(accounts[a],'CAD')>0.005).sort();
+  const list=[...CASH_MODAL_ACCOUNTS,...extra];
+  const fill=(id,ph)=>{
+    const el=document.getElementById(id);if(!el)return;
+    const v=el.value;
+    el.innerHTML=`<option value="">${ph}</option>`+list.map(a=>`<option value="${escapeHtml(a)}">${escapeHtml(a)} — ${escapeHtml(_acctCashTxt(accounts[a]))}</option>`).join('');
+    el.value=list.includes(v)?v:'';
+  };
+  fill('cash-account-type','— Sélectionner (requis)');
+  fill('cash-account-dest','— Compte destination (requis)');
+}
+// Devise du compte choisi appliquée au montant (CELI (USD) -> USD, Comptant (CAD) -> CAD…).
+function onCashAccountChange(){
+  const acct=document.getElementById('cash-account-type')?.value||'';
+  if(acct){
+    const accounts=_cashModalAccounts();
+    const cur=accountNativeCurrency(acct,accounts[acct]);
+    const sel=document.getElementById('cash-currency-input');
+    if(cur&&sel)sel.value=cur;
+  }
+  updateCashPreview();
+}
+// Max : retire / transfère tout le cash disponible du compte source (arrondi au cent inférieur
+// pour ne jamais dépasser le solde réel à cause des conversions).
+function cashUseMax(){
+  const acct=document.getElementById('cash-account-type')?.value||'';
+  if(!acct){alert('Choisis d\'abord le compte.');return;}
+  const accounts=_cashModalAccounts(),st=accounts[acct];
+  const sel=document.getElementById('cash-currency-input');
+  const cur=accountNativeCurrency(acct,st)||sel?.value||'CAD';
+  const amt=Math.floor(availableIn(st,cur)*100+1e-6)/100;
+  if(!(amt>0)){alert(`Aucun cash disponible dans "${acct}".`);return;}
+  if(sel)sel.value=cur;
+  document.getElementById('cash-input').value=amt.toFixed(2);
   updateCashPreview();
 }
 async function updateCashPreview(){
   const amt=parseFloat(document.getElementById('cash-input')?.value),inputCur=document.getElementById('cash-currency-input')?.value||'USD';
   const hint=document.getElementById('cash-convert-hint'),preview=document.getElementById('cash-preview-current');
   if(preview)preview.textContent=fmtAmtRound(cash); // cash déjà en CAD
+  // Solde du compte choisi (et de la destination pour un transfert), avant -> après l'opération.
+  const ab=document.getElementById('cash-preview-acct');
+  if(ab){
+    const acct=document.getElementById('cash-account-type')?.value||'';
+    if(!acct){ab.style.display='none';}
+    else{
+      const accounts=_cashModalAccounts(),st=accounts[acct];
+      const native=accountNativeCurrency(acct,st)||inputCur;
+      const bal=availableIn(st,native);
+      const delta=!isNaN(amt)&&amt>0?fxConvert(amt,inputCur,native):0;
+      const after=cashType==='depot'?bal+delta:bal-delta;
+      let html=`${escapeHtml(acct)} : <b>${fmtAmt(bal)} ${native}</b>`+(delta?` → <b style="color:${after<-0.005?'var(--neg)':'var(--text)'}">${fmtAmt(after)} ${native}</b>`:'');
+      const dest=cashType==='transfert'?(document.getElementById('cash-account-dest')?.value||''):'';
+      if(dest){const sd=accounts[dest],nd=accountNativeCurrency(dest,sd)||inputCur,bd=availableIn(sd,nd),dd=delta?fxConvert(amt,inputCur,nd):0;html+=`<br>${escapeHtml(dest)} : <b>${fmtAmt(bd)} ${nd}</b>`+(dd?` → <b>${fmtAmt(bd+dd)} ${nd}</b>`:'');}
+      ab.innerHTML=html;ab.style.display='block';
+    }
+  }
   if(!isNaN(amt)&&amt>0&&hint){
     const amtInCAD=toUSD(amt,inputCur)*fxRate;
     if(inputCur!==accountCurrency)hint.textContent=`${amt} ${inputCur} → ${fmtAmt(amtInCAD)}`;
     else hint.textContent='';
   }else if(hint)hint.textContent='';
 }
-function toggleCashPopup(e){e.stopPropagation();document.getElementById('cash-modal-overlay').classList.add('open');{const cd=document.getElementById('cash-date');if(cd&&!cd.value)cd.value=localToday();}const p=document.getElementById('cash-preview-current');if(p)p.textContent=fmtAmtRound(cash);setTimeout(()=>document.getElementById('cash-input').focus(),100);}
+function toggleCashPopup(e){e.stopPropagation();populateCashAccountSelects();{const mb=document.getElementById('cash-max-btn');if(mb)mb.style.display=cashType==='depot'?'none':'inline-block';}document.getElementById('cash-modal-overlay').classList.add('open');{const cd=document.getElementById('cash-date');if(cd&&!cd.value)cd.value=localToday();}const p=document.getElementById('cash-preview-current');if(p)p.textContent=fmtAmtRound(cash);setTimeout(()=>document.getElementById('cash-input').focus(),100);}
 function closeCashPopup(){
   const destEl=document.getElementById('cash-account-dest');if(destEl)destEl.value='';
   if(typeof setCashType==='function'&&cashType!=='depot')setCashType('depot');

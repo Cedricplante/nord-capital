@@ -191,97 +191,56 @@ function anTile(label,val,sub,cls,tip){
   return`<div class="an-tile"${tip?` title="${escapeHtml(tip)}"`:''}><div class="an-tile-l">${label}</div><div class="an-tile-v ${cls||''}">${val}</div>${sub?`<div class="an-tile-s">${sub}</div>`:''}</div>`;
 }
 const BENCH_LBL={SPY:'S&P 500',QQQ:'Nasdaq-100','XIU.TO':'S&P/TSX 60'};
+// Refonte 2026-12-05 (demande de Cédric) : Performance = synthèse + Attribution + Réalisé.
+// Les sections Rendement (TWR/MWR) et Risque sont retirées de l'interface (calculs conservés).
 async function renderAnalyse(){
   const root=document.getElementById('tab-analyse');if(!root)return;
-  const S=buildTwrSeries();
-  const W=anWindow(S,PRO.period);
-  const sub=document.getElementById('an-sub');
-  if(W.rets.length<5){
-    if(sub)sub.textContent='Il faut au moins une semaine de snapshots quotidiens pour calculer les mesures de risque.';
-    document.getElementById('an-metrics').innerHTML='<div class="alloc-empty-state">Historique insuffisant.</div>';
-  }
-  const benchVals=W.rets.length>=5?await proBenchSeries(PRO.bench,W.dates):null;
-  const M=computeRiskMetrics(W,benchVals);
-  const bl=BENCH_LBL[PRO.bench]||PRO.bench;
-  if(sub&&M.days!=null)sub.textContent=`${PERIOD_LBL[PRO.period]} · ${W.dates[0]} → ${W.dates[W.dates.length-1]} · ${M.n} rendements quotidiens · indice : ${bl} en $ CA · taux sans risque ${(AN_RF*100).toFixed(0)} %`;
-  // Tuiles groupées
-  const grp=(title,tiles)=>`<div class="an-group"><div class="an-group-t">${title}</div><div class="an-group-g">${tiles.join('')}</div></div>`;
-  const shortH=M.days!=null&&M.days<365;
-  if(M.days!=null){
-    document.getElementById('an-metrics').innerHTML=[
-      grp('Rendement & volatilité',[
-        anTile('Rendement TWR',fmtP1(M.ret),PERIOD_LBL[PRO.period],proSignCls(M.ret)),
-        anTile(shortH?'Annualisé (extrapolé)':'CAGR',fmtP1(M.cagr),shortH?'moins d’un an : indicatif':'rendement composé',proSignCls(M.cagr)),
-        anTile('Volatilité',fmtU1(M.vol),'écart-type annualisé'),
-        anTile('Volatilité baissière',fmtU1(M.downVol),'jours sous le taux sans risque'),
-      ]),
-      grp('Rendement ajusté au risque',[
-        anTile('Sharpe',fmtR(M.sharpe),'excédent ÷ volatilité',M.sharpe>=1?'pos':M.sharpe<0?'neg':'','(rendement moyen − taux sans risque) ÷ écart-type, annualisé'),
-        anTile('Sortino',fmtR(M.sortino),'excédent ÷ volatilité baissière',M.sortino>=1.5?'pos':M.sortino<0?'neg':''),
-        anTile('Calmar',fmtR(M.calmar),'rendement annuel ÷ max drawdown',M.calmar>=1?'pos':''),
-        anTile('Jours positifs',fmtU1(M.posDays,0),`meilleur ${fmtP1(M.best)} · pire ${fmtP1(M.worst)}`),
-      ]),
-      grp(`Relatif au ${bl}`,[
-        anTile('Bêta',fmtR(M.beta),'sensibilité à l’indice',''),
-        anTile('Alpha de Jensen',fmtP1(M.alpha),'annualisé, ajusté du bêta',proSignCls(M.alpha)),
-        anTile('Tracking error',fmtU1(M.te),'écart-type de l’écart'),
-        anTile('Ratio d’information',fmtR(M.ir),`corrélation ${fmtR(M.corr)}`,M.ir>=0.5?'pos':M.ir<0?'neg':''),
-        anTile('Capture haussière',M.upCap!=null?fmtU1(M.upCap,0):'—','jours où l’indice monte'),
-        anTile('Capture baissière',M.downCap!=null?fmtU1(M.downCap,0):'—','jours où l’indice baisse',M.downCap!=null&&M.downCap<1?'pos':M.downCap>1?'neg':''),
-      ]),
-      grp('Pertes extrêmes',[
-        anTile('Max drawdown',M.mdd!=null?'−'+(M.mdd*100).toFixed(1)+' %':'—',M.mddFrom?`${M.mddFrom} → ${M.mddTo}`:'','neg'),
-        anTile('Drawdown actuel',M.curDD>0.0005?'−'+(M.curDD*100).toFixed(1)+' %':'0.0 %',M.longestDD?`plus long : ${M.longestDD} j`:'',M.curDD>0.0005?'neg':''),
-        anTile('VaR 95 % (1 jour)',M.var95!=null?'−'+(M.var95*100).toFixed(1)+' %':'—',M.var95!=null?`≈ ${fmtAmtRound(M.var95*(S.hist[S.hist.length-1]?.value||0))} historique`:'','neg','Perte journalière dépassée seulement 5 % des jours (historique)'),
-        anTile('CVaR 95 %',M.cvar95!=null?'−'+(M.cvar95*100).toFixed(1)+' %':'—','perte moyenne au-delà de la VaR','neg'),
-        anTile('Asymétrie',fmtR(M.skew),'skewness des rendements'),
-        anTile('Kurtosis',fmtR(M.kurt),'excès (queues épaisses si > 0)'),
-      ]),
-    ].join('');
-  }
-  // Graphiques
-  if(W.rets.length>=2&&typeof Chart!=='undefined'){
-    const labels=W.dates.map(d=>d.slice(5));
-    const bench0=benchVals?benchVals.find(v=>v!=null):null;
-    const cumP=W.idx.map(v=>(v-1)*100),cumB=benchVals?benchVals.map(v=>v&&bench0?(v/bench0-1)*100:null):[];
-    const cs=document.getElementById('an-cum-sub');if(cs)cs.innerHTML=`<span class="an-dot" style="background:var(--accent)"></span>Toi ${fmtP1(M.ret)} <span class="an-dot" style="background:var(--steel);margin-left:8px"></span>${bl} ${fmtP1(M.benchRet)}`;
-    proDestroy('cum');
-    PRO.charts.cum=new Chart(document.getElementById('anCumChart'),{type:'line',data:{labels,datasets:[
-      {data:cumP,borderColor:themeHex('accent'),backgroundColor:accentAreaFill,fill:true,borderWidth:1.8,pointRadius:0,tension:0.3,ncGlow:true},
-      {data:cumB,borderColor:themeHex('steel'),borderDash:[4,4],borderWidth:1.2,pointRadius:0,tension:0.3,spanGaps:true}]},
-      options:{...proChartBase(),plugins:{legend:{display:false},tooltip:{callbacks:{label:c=>' '+(c.datasetIndex?bl:'Portefeuille')+' : '+(c.raw>=0?'+':'')+(+c.raw).toFixed(1)+' %'}}},
-        scales:{...proChartBase().scales,y:{...proChartBase().scales.y,ticks:{...proChartBase().scales.y.ticks,callback:v=>v+' %'}}}}});
-    proDestroy('dd');
-    const ddAll=[];let pk=W.idx[0];W.idx.forEach(v=>{if(v>pk)pk=v;ddAll.push((v/pk-1)*100);});
-    PRO.charts.dd=new Chart(document.getElementById('anDdChart'),{type:'line',data:{labels,datasets:[
-      {data:ddAll,borderColor:themeHex('neg'),backgroundColor:themeRgba('neg',0.10),fill:'origin',borderWidth:1.4,pointRadius:0,tension:0.25}]},
-      options:{...proChartBase(),plugins:{legend:{display:false},tooltip:{callbacks:{label:c=>' '+(+c.raw).toFixed(1)+' %'}}},
-        scales:{...proChartBase().scales,y:{...proChartBase().scales.y,max:0,ticks:{...proChartBase().scales.y.ticks,callback:v=>v+' %'}}}}});
-    proDestroy('vol');
-    const win=21,rv=W.rets.map((_,i)=>i+1>=win?proStd(W.rets.slice(i+1-win,i+1))*Math.sqrt(252)*100:null);
-    PRO.charts.vol=new Chart(document.getElementById('anVolChart'),{type:'line',data:{labels:labels.slice(1),datasets:[
-      {data:rv,borderColor:themeHex('text2'),backgroundColor:themeRgba('text',0.06),fill:true,borderWidth:1.5,pointRadius:0,tension:0.3,spanGaps:false}]},
-      options:{...proChartBase(),plugins:{legend:{display:false},tooltip:{callbacks:{label:c=>c.raw==null?'':' '+(+c.raw).toFixed(1)+' %'}}},
-        scales:{...proChartBase().scales,y:{...proChartBase().scales.y,beginAtZero:true,ticks:{...proChartBase().scales.y.ticks,callback:v=>v+' %'}}}}});
-  }
-  // Exposition
-  const E=computeExposure();
-  const row=(l,v,s,cls)=>`<div class="an-kv"><span class="an-kv-l">${l}${s?`<small>${s}</small>`:''}</span><span class="an-kv-v ${cls||''}" data-sensitive>${v}</span></div>`;
-  document.getElementById('an-exposure').innerHTML=
-    row('Exposition économique brute',fmtAmtRound(E.gross),'valeur × levier des ETF')+
-    row('Levier brut du portefeuille',E.grossLev!=null?E.grossLev.toFixed(2)+'×':'—','exposition ÷ valeur totale',E.grossLev>1.5?'neg':'')+
-    row('Poids des ETF à levier',fmtU1(E.levShare),'TQQQ, SOXL, …')+
-    row('Cash et quasi-cash',fmtU1(E.cash),'cash dispo + CASH.TO')+
-    row('Exposition au dollar US',fmtU1(E.usd),'positions cotées en USD')+
-    row('Plus grosse position',E.top1?`${escapeHtml(E.top1.sym)} · ${fmtU1(E.top1.w)}`:'—','')+
-    row('Top 5 positions',fmtU1(E.top5),'du portefeuille total')+
-    row('Positions effectives',E.effN?E.effN.toFixed(1):'—','1 ÷ Herfindahl, hors cash');
-  const ST=computeStress();
-  const mx=Math.max(...ST.map(x=>Math.abs(x.pct)),0.01);
-  document.getElementById('an-stress').innerHTML=ST.map(x=>`<div class="an-stress-row"><span class="an-stress-n">${escapeHtml(x.name)}</span><div class="an-stress-bar"><div style="width:${Math.abs(x.pct)/mx*100}%;background:${x.pct<0?'var(--neg)':'var(--pos)'}"></div></div><span class="an-stress-v ${proSignCls(x.pnl)}" data-sensitive>${x.pnl>=0?'+':'−'}${fmtAmtRound(Math.abs(x.pnl))}</span><span class="an-stress-p ${proSignCls(x.pct)}">${fmtP1(x.pct)}</span></div>`).join('')+
-    `<div class="an-foot">Choc de la classe × levier de l'ETF (plafonné à −95 %), cash inchangé. Indicatif seulement — pas un modèle de risque.</div>`;
+  try{renderPerfSummary();}catch(e){console.error('[perf] synthèse',e);}
   renderAttribution();
-  renderTwrMwr(S);
+  try{renderRealizedStats();}catch(e){console.error('[perf] réalisé',e);}
+}
+function perfKpi(label,val,sub,cls){
+  return`<div class="perf-kpi"><div class="perf-kpi-l">${label}</div><div class="perf-kpi-v ${cls||''}" data-sensitive>${val}</div>${sub?`<div class="perf-kpi-s">${sub}</div>`:''}</div>`;
+}
+const _sgn=v=>(v>=0?'+':'−')+fmtAmtRound(Math.abs(v));
+function renderPerfSummary(){
+  const el=document.getElementById('perf-kpis');if(!el)return;
+  const A=computeAttribution();
+  const latent=A.sum.price+A.sum.fx;
+  const cost=positions.reduce((s,p)=>{try{return s+getPositionAcbCAD(p);}catch(e){return s;}},0);
+  const nOpen=positions.filter(p=>(p.shares||0)>0||(p.totalSize||0)>0).length;
+  const nSales=trades.filter(t=>t.type==='Vente').length;
+  el.innerHTML=
+    perfKpi('P&L total',_sgn(A.tot),'latent + réalisé + dividendes',proSignCls(A.tot))+
+    perfKpi('Latent',_sgn(latent),cost>0?`${fmtP1(latent/cost)} sur le coût`:'positions ouvertes',proSignCls(latent))+
+    perfKpi('dont effet de change',_sgn(A.sum.fx),'variation du $ US depuis tes achats',proSignCls(A.sum.fx))+
+    perfKpi('Réalisé',_sgn(A.sum.realized),`${nSales} vente${nSales!==1?'s':''} fermée${nSales!==1?'s':''}`,proSignCls(A.sum.realized))+
+    perfKpi('Dividendes',_sgn(A.sum.div),'reçus, en $ CA',A.sum.div>0.5?'pos':'');
+  const sub=document.getElementById('an-sub');
+  if(sub)sub.textContent=`Depuis l'achat, en $ CA · ${nOpen} position${nOpen!==1?'s':''} ouverte${nOpen!==1?'s':''} · ${nSales} vente${nSales!==1?'s':''} fermée${nSales!==1?'s':''}`;
+}
+// Statistiques de trading sur les ventes fermées (P&L en $ CA au taux du jour, comme ailleurs).
+function computeRealizedStats(){
+  const v=trades.filter(t=>t.type==='Vente').map(t=>({sym:t.symbol,date:t.date,pnl:toUSD(t.profit||0,getTradeCurrency(t))*fxRate}));
+  const wins=v.filter(x=>x.pnl>0),losses=v.filter(x=>x.pnl<0);
+  const gw=wins.reduce((s,x)=>s+x.pnl,0),gl=losses.reduce((s,x)=>s+x.pnl,0);
+  const best=v.reduce((b,x)=>!b||x.pnl>b.pnl?x:b,null),worst=v.reduce((b,x)=>!b||x.pnl<b.pnl?x:b,null);
+  const ytd=String(new Date().getFullYear());
+  return{n:v.length,total:gw+gl,ytd:v.filter(x=>(x.date||'').startsWith(ytd)).reduce((s,x)=>s+x.pnl,0),ytdYear:ytd,
+    winRate:v.length?wins.length/v.length:null,avgWin:wins.length?gw/wins.length:null,avgLoss:losses.length?gl/losses.length:null,
+    pf:gl<0?gw/Math.abs(gl):(gw>0?Infinity:null),best,worst,nW:wins.length,nL:losses.length};
+}
+function renderRealizedStats(){
+  const el=document.getElementById('real-kpis');if(!el)return;
+  const R=computeRealizedStats();
+  if(!R.n){el.innerHTML='<div class="alloc-empty-state" style="grid-column:1/-1;">Aucune vente fermée pour l\'instant.</div>';return;}
+  const payoff=R.avgWin!=null&&R.avgLoss!=null&&R.avgLoss<0?R.avgWin/Math.abs(R.avgLoss):null;
+  el.innerHTML=
+    perfKpi('P&L réalisé',_sgn(R.total),`${R.ytdYear} : ${_sgn(R.ytd)}`,proSignCls(R.total))+
+    perfKpi('Taux de réussite',R.winRate!=null?fmtU1(R.winRate,0):'—',`${R.nW} gagnante${R.nW!==1?'s':''} · ${R.nL} perdante${R.nL!==1?'s':''}`)+
+    perfKpi('Gain moyen / perte moyenne',`${R.avgWin!=null?'+'+fmtAmtRound(R.avgWin):'—'} / ${R.avgLoss!=null?'−'+fmtAmtRound(Math.abs(R.avgLoss)):'—'}`,payoff!=null?`ratio ${payoff.toFixed(2)} : 1`:'')+
+    perfKpi('Profit factor',R.pf==null?'—':R.pf===Infinity?'∞':R.pf.toFixed(2),'gains bruts ÷ pertes brutes',R.pf!=null&&R.pf>=1?'pos':R.pf!=null?'neg':'')+
+    perfKpi('Meilleur / pire trade',`${R.best?escapeHtml(R.best.sym):'—'} / ${R.worst&&R.worst.pnl<0?escapeHtml(R.worst.sym):'—'}`,`${R.best?_sgn(R.best.pnl):''}${R.worst&&R.worst.pnl<0?' · '+_sgn(R.worst.pnl):''}`);
 }
 function setAnPeriod(p){PRO.period=p;document.querySelectorAll('#an-period .period-btn').forEach(b=>b.classList.toggle('active',b.dataset.p===p));renderAnalyse();}
 function setAnBench(b){PRO.bench=b;renderAnalyse();}
@@ -328,15 +287,23 @@ function computeAttribution(){
   list.sort((a,b)=>b.total-a.total);
   return{list,tot,sum:{price:list.reduce((s,r)=>s+r.price,0),fx:list.reduce((s,r)=>s+r.fx,0),realized:list.reduce((s,r)=>s+r.realized,0),div:list.reduce((s,r)=>s+r.div,0)}};
 }
+function setAttrSort(k){if(PRO.attrSort===k)PRO.attrSortDir=-(PRO.attrSortDir||-1);else{PRO.attrSort=k;PRO.attrSortDir=k==='key'?1:-1;}renderAttribution();}
 function setAttrGroup(g){PRO.attrGroup=g;document.querySelectorAll('#an-attr-group button').forEach(b=>b.classList.toggle('active',b.dataset.g===g));renderAttribution();}
 function renderAttribution(){
   const el=document.getElementById('an-attr-table');if(!el)return;
   const A=computeAttribution();
+  const showClosed=document.getElementById('an-attr-closed')?.checked!==false;
+  const sk=PRO.attrSort||'total',sd=PRO.attrSortDir||-1;
+  const rowsShown=A.list.filter(r=>showClosed||r.weight>0).sort((x,y)=>{
+    const a=sk==='key'?String(x.key):(x[sk]??-Infinity),b=sk==='key'?String(y.key):(y[sk]??-Infinity);
+    return sk==='key'?sd*a.localeCompare(b):sd*(a-b);
+  });
+  const th=(k,l)=>`<th class="an-sort${sk===k?' on':''}" onclick="setAttrSort('${k}')">${l}${sk===k?(sd<0?' ↓':' ↑'):''}</th>`;
   const totEl=document.getElementById('an-attr-total');
   if(totEl)totEl.innerHTML=`P&L total <b class="${proSignCls(A.tot)}" data-sensitive>${A.tot>=0?'+':'−'}${fmtAmtRound(Math.abs(A.tot))}</b>`;
   const money=v=>Math.abs(v)<0.5?'<span class="muted">—</span>':`<span class="${proSignCls(v)}">${v>=0?'+':'−'}${fmtAmtRound(Math.abs(v))}</span>`;
-  el.innerHTML=`<table class="nc-table an-table"><thead><tr><th>${{asset:'Actif',class:'Classe',sleeve:'Poche IPS',account:'Compte'}[PRO.attrGroup]}</th><th>Poids</th><th>Effet prix</th><th>Effet change</th><th>Réalisé</th><th>Dividendes</th><th>Total</th><th>Part du P&amp;L</th><th>Rdt / coût</th></tr></thead><tbody>${
-    A.list.map(r=>`<tr><td class="sym">${escapeHtml(r.key)}</td><td class="w-cell">${r.weight>0?fmtU1(r.weight):'<span class="muted">fermé</span>'}</td><td data-sensitive>${money(r.price)}</td><td data-sensitive>${money(r.fx)}</td><td data-sensitive>${money(r.realized)}</td><td data-sensitive>${money(r.div)}</td><td data-sensitive><b>${money(r.total)}</b></td><td><div class="an-share"><div class="an-share-bar"><div style="width:${Math.min(100,Math.abs(r.share)*100)}%;background:${r.total>=0?'var(--pos)':'var(--neg)'}"></div></div><span>${fmtU1(r.share,0)}</span></div></td><td class="${proSignCls(r.roc)}">${r.roc!=null?fmtP1(r.roc):'—'}</td></tr>`).join('')
+  el.innerHTML=`<table class="nc-table an-table"><thead><tr>${th('key',{asset:'Actif',class:'Classe',sleeve:'Poche IPS',account:'Compte'}[PRO.attrGroup])}${th('weight','Poids')}${th('price','Effet prix')}${th('fx','Effet change')}${th('realized','Réalisé')}${th('div','Dividendes')}${th('total','Total')}${th('share','Part du P&amp;L')}${th('roc','Rdt / coût')}</tr></thead><tbody>${
+    rowsShown.map(r=>`<tr><td class="sym">${escapeHtml(r.key)}</td><td class="w-cell">${r.weight>0?fmtU1(r.weight):'<span class="muted">fermé</span>'}</td><td data-sensitive>${money(r.price)}</td><td data-sensitive>${money(r.fx)}</td><td data-sensitive>${money(r.realized)}</td><td data-sensitive>${money(r.div)}</td><td data-sensitive><b>${money(r.total)}</b></td><td><div class="an-share"><div class="an-share-bar"><div style="width:${Math.min(100,Math.abs(r.share)*100)}%;background:${r.total>=0?'var(--pos)':'var(--neg)'}"></div></div><span>${fmtU1(r.share,0)}</span></div></td><td class="${proSignCls(r.roc)}">${r.roc!=null?fmtP1(r.roc):'—'}</td></tr>`).join('')
   }</tbody><tfoot><tr class="pos-total-row"><td class="sym">Total</td><td></td><td data-sensitive>${money(A.sum.price)}</td><td data-sensitive>${money(A.sum.fx)}</td><td data-sensitive>${money(A.sum.realized)}</td><td data-sensitive>${money(A.sum.div)}</td><td data-sensitive><b>${money(A.tot)}</b></td><td></td><td></td></tr></tfoot></table>`;
   // Pont (waterfall) : 0 → contributions (top 10 + autres) → total
   if(typeof Chart==='undefined')return;
@@ -419,7 +386,7 @@ async function proWriteColumns(body){
   const run=(async()=>{
     try{
       const nowIso=new Date().toISOString();
-      const res=await fetch(`${SB_URL}/rest/v1/user_data?user_id=eq.${currentUser.id}`,{method:'PATCH',headers:{...sbHeaders(),'Prefer':'return=representation'},body:JSON.stringify({...body,updated_at:nowIso})});
+      const res=await sbFetch(`${SB_URL}/rest/v1/user_data?user_id=eq.${currentUser.id}`,{method:'PATCH',headers:{...sbHeaders(),'Prefer':'return=representation'},body:JSON.stringify({...body,updated_at:nowIso})});
       if(res.ok){const rows=await res.json().catch(()=>[]);if(rows.length)lastKnownUpdatedAt=nowIso;return true;}
       return false; // 400 = colonne absente (migration SQL pas encore faite)
     }catch(e){return null;}
@@ -753,7 +720,7 @@ function cmdItems(){
   const T=(name,label,hint,kbd)=>({group:'Aller à',label,hint,kbd,run:()=>goToTab(name)});
   const items=[
     T('dashboard','Aperçu','Vue d’ensemble du portefeuille','D'),T('positions','Positions','Positions ouvertes','P'),T('allocation','Allocation','IPS, composition, comptes, cotisations','A'),
-    T('analyse','Performance','Rendement, risque, attribution, réalisé','R'),{group:'Aller à',label:'Résultats réalisés',hint:'Rendement par actif, P&L par année',kbd:'H',run:()=>goToTab('historique')},
+    T('analyse','Performance','Attribution du P&L, résultats réalisés','R'),{group:'Aller à',label:'Résultats réalisés',hint:'Rendement par actif, P&L par année',kbd:'H',run:()=>goToTab('historique')},
     T('ledger','Activité','Registre des transactions, dividendes','L'),T('strategie','Stratégies','Plans de trading','S'),T('watchlist','Watchlist','Tickers suivis','W'),T('controle','Contrôle des données','Intégrité, audit, rapprochement',''),
     {group:'Actions',label:'Nouvelle position / DCA',hint:'Ouvre le formulaire d’achat',kbd:'N',run:()=>{goToTab('positions');setTimeout(()=>{const f=document.getElementById('pos-form-body');if(f&&f.classList.contains('collapsed'))togglePosForm();document.getElementById('f-symbol')?.focus();},120);}},
     {group:'Actions',label:'Dépôt ou retrait de cash',run:()=>{goToTab('dashboard');toggleCashPopup({stopPropagation(){}});}},

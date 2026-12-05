@@ -248,15 +248,12 @@
               </div>
               <div class="field"><label>&nbsp;</label><button class="btn" onclick="addPosition()">+ Ajouter</button></div>
             </div>
-            <div id="funding-wrap" style="margin-top:8px;padding:8px 10px;border:1px dashed var(--border2);border-radius:10px;">
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px;">
-                <span style="font-size:10px;font-weight:600;color:var(--text3);text-transform:uppercase;letter-spacing:0.8px;">Financement — cash prélevé de</span>
-                <span style="font-size:10px;color:var(--text3);">(coche un ou plusieurs comptes ; le #1 est vidé en premier, puis le #2…)</span>
-                <button class="btn-ghost" type="button" onclick="useAllFundingCash()" style="padding:4px 10px;font-size:10px;margin-left:auto;" title="Calcule les shares pour utiliser tout le cash des comptes cochés">Tout le cash</button>
-              </div>
-              <div style="display:flex;align-items:center;gap:12px;">
-                <div id="funding-list" style="display:flex;flex-wrap:wrap;gap:6px;flex:1;min-width:0;"></div>
-                <div class="dca-hint" style="margin:0;text-align:right;flex-shrink:0;max-width:48%;">Si le symbole existe déjà, le prix moyen sera recalculé (DCA). Montant = shares × prix achat, ou saisis le montant investi pour recalculer les shares.</div>
+            <div id="funding-wrap" class="funding-wrap">
+              <div class="funding-head">
+                <span class="funding-title">Financement</span>
+                <select id="funding-add" class="filter-select funding-add" onchange="onFundingAdd(this)" title="Compte d'où le cash est prélevé (le #1 est vidé en premier, puis le #2…)"><option value="">Choisir un compte…</option></select>
+                <div id="funding-list" class="funding-list"></div>
+                <button class="btn-ghost" type="button" onclick="useAllFundingCash()" style="padding:4px 10px;font-size:10px;margin-left:auto;" title="Calcule les shares pour utiliser tout le cash des comptes choisis">Tout le cash</button>
               </div>
               <div id="funding-status" style="font-size:11px;font-family:var(--mono);margin-top:6px;"></div>
             </div>
@@ -321,9 +318,9 @@
           </div>
         </div>
         <div class="pos-table-inner ledger-scroll">
-          <table class="nc-table ledger-table" style="min-width:700px;">
+          <table class="nc-table ledger-table" style="min-width:820px;">
             <thead><tr>
-              <th>Date</th><th>Symbole</th><th>Type</th>
+              <th>Date</th><th>Symbole</th><th>Type</th><th>Compte</th>
               <th>Prix</th><th>Montant initial</th><th>Montant final</th>
               <th>Profit $</th><th>ROI %</th>
             </tr></thead>
@@ -496,52 +493,17 @@
     </div>
     <!-- PERFORMANCE (ex-Analyse + rendement réalisé de l'ancien onglet Historique, 2026-10-11) -->
     <div id="tab-analyse" class="section">
+      <!-- Refonte 2026-12-05 (demande de Cédric) : sections Rendement (TWR/MWR) et Risque retirées ;
+           il ne garde que Attribution et Réalisé, avec un bandeau de synthèse en tête. -->
       <div class="an-head">
         <div>
           <div class="an-title">Performance</div>
           <div class="an-sub" id="an-sub">—</div>
         </div>
-        <div class="an-controls">
-          <div class="period-btns" id="an-period">
-            <button class="period-btn" data-p="1M" onclick="setAnPeriod('1M')">1M</button>
-            <button class="period-btn" data-p="3M" onclick="setAnPeriod('3M')">3M</button>
-            <button class="period-btn" data-p="6M" onclick="setAnPeriod('6M')">6M</button>
-            <button class="period-btn" data-p="YTD" onclick="setAnPeriod('YTD')">YTD</button>
-            <button class="period-btn" data-p="1Y" onclick="setAnPeriod('1Y')">1A</button>
-            <button class="period-btn active" data-p="ALL" onclick="setAnPeriod('ALL')">Tout</button>
-          </div>
-          <select class="filter-select" id="an-bench" onchange="setAnBench(this.value)" title="Indice de référence">
-            <option value="SPY">vs S&amp;P 500 ($ CA)</option>
-            <option value="QQQ">vs Nasdaq-100 ($ CA)</option>
-            <option value="XIU.TO">vs S&amp;P/TSX 60</option>
-          </select>
-        </div>
       </div>
+      <div class="perf-kpis" id="perf-kpis"></div>
 
-
-      <div class="an-section"><span class="an-num">01</span><span class="an-sec-name">Rendement</span><span class="an-sec-desc">TWR (tes décisions) vs MWR (le rendement réel de ton argent)</span></div>
-      <div class="an-ret-wrap">
-        <div class="card"><div id="an-ret-table" class="an-table-wrap"></div></div>
-        <div class="card an-explain">
-          <div class="an-explain-row"><b>TWR</b> — rendement pondéré dans le temps. Neutralise les dépôts et retraits : mesure uniquement tes décisions de placement. C'est le chiffre qu'un gestionnaire publie.</div>
-          <div class="an-explain-row"><b>MWR</b> — rendement pondéré par l'argent (TRI / XIRR). Tient compte du moment et de la taille de tes dépôts : c'est ce que ton argent a réellement fait.</div>
-          <div class="an-explain-row"><b>Effet de timing</b> = MWR − TWR. Positif : tu as ajouté du capital avant les hausses. Négatif : tes dépôts sont arrivés avant des baisses.</div>
-        </div>
-      </div>
-
-      <div class="an-section"><span class="an-num">02</span><span class="an-sec-name">Risque</span><span class="an-sec-desc">Volatilité, rendement ajusté au risque, risque relatif à l'indice et pertes extrêmes</span></div>
-      <div class="an-metric-groups" id="an-metrics"></div>
-      <div class="an-grid-3">
-        <div class="card"><div class="card-title">Rendement cumulé <span class="an-card-sub" id="an-cum-sub"></span></div><div class="chart-wrap an-chart"><canvas id="anCumChart"></canvas></div></div>
-        <div class="card"><div class="card-title">Drawdown <span class="an-card-sub">sous le sommet précédent</span></div><div class="chart-wrap an-chart"><canvas id="anDdChart"></canvas></div></div>
-        <div class="card"><div class="card-title">Volatilité roulante <span class="an-card-sub">21 jours, annualisée</span></div><div class="chart-wrap an-chart"><canvas id="anVolChart"></canvas></div></div>
-      </div>
-      <div class="an-grid-2">
-        <div class="card"><div class="card-title">Exposition &amp; concentration</div><div id="an-exposure"></div></div>
-        <div class="card"><div class="card-title">Scénarios de stress <span class="an-card-sub">chocs instantanés hypothétiques</span></div><div id="an-stress"></div></div>
-      </div>
-
-      <div class="an-section"><span class="an-num">03</span><span class="an-sec-name">Attribution</span><span class="an-sec-desc">D'où vient ton P&amp;L : effet prix, effet de change, réalisé et dividendes</span>
+      <div class="an-section"><span class="an-num">01</span><span class="an-sec-name">Attribution</span><span class="an-sec-desc">D'où vient ton P&amp;L : effet prix, effet de change, réalisé et dividendes</span>
         <div class="an-seg" id="an-attr-group">
           <button data-g="asset" class="active" onclick="setAttrGroup('asset')">Actif</button>
           <button data-g="class" onclick="setAttrGroup('class')">Classe</button>
@@ -551,25 +513,24 @@
       </div>
       <div class="an-attr-wrap">
         <div class="card an-attr-chart-card"><div class="card-title">Pont du P&amp;L <span class="an-card-sub" id="an-attr-total"></span></div><div class="chart-wrap an-attr-chart"><canvas id="anAttrChart"></canvas></div></div>
-        <div class="card an-attr-table-card"><div class="card-title">Détail <span class="an-card-sub">depuis l'achat, en $ CA</span></div><div id="an-attr-table" class="an-table-wrap"></div></div>
+        <div class="card an-attr-table-card"><div class="card-title">Détail <span class="an-card-sub">depuis l'achat, en $ CA · clique un en-tête pour trier</span><label class="an-closed-toggle"><input type="checkbox" id="an-attr-closed" onchange="renderAttribution()" checked /> inclure les fermés</label></div><div id="an-attr-table" class="an-table-wrap"></div></div>
       </div>
 
-      <div class="an-section" id="an-realise"><span class="an-num">04</span><span class="an-sec-name">Réalisé</span><span class="an-sec-desc">Ventes fermées, rendement par actif et P&amp;L réalisé par année</span></div>
-      <div class="card card-glow" style="margin-bottom:14px;" id="asset-returns-card">
-        <div class="card-title">
-          <span>Rendement par actif</span>
-          <span class="card-sub">actifs entièrement fermés uniquement</span>
+      <div class="an-section" id="an-realise"><span class="an-num">02</span><span class="an-sec-name">Réalisé</span><span class="an-sec-desc">Ventes fermées : statistiques de trading, P&amp;L par actif et par année</span></div>
+      <div class="perf-kpis perf-kpis-real" id="real-kpis"></div>
+      <div class="real-grid">
+        <div class="card" id="asset-returns-card">
+          <div class="card-title"><span>P&amp;L réalisé par actif</span><span id="hist-summary-inline" class="card-sub"></span></div>
+          <div class="chart-wrap" style="height:220px;"><canvas id="pnlBarChart"></canvas></div>
         </div>
-        <div id="asset-returns-body" style="overflow-x:auto;"></div>
-        <div style="border-top:1px solid var(--border);margin:18px 0 12px;padding-top:16px;display:flex;align-items:center;justify-content:space-between;">
-          <span style="font-size:14px;color:var(--text);font-weight:600;">P&amp;L réalisé par actif</span>
-          <span id="hist-summary-inline" class="card-sub"></span>
+        <div class="card" id="annual-pnl-card">
+          <div class="card-title">P&amp;L réalisé par année</div>
+          <div id="annual-pnl-body" style="overflow-x:auto;"></div>
         </div>
-        <div class="chart-wrap" style="height:170px;"><canvas id="pnlBarChart"></canvas></div>
       </div>
-      <div class="card card-glow" style="margin-bottom:12px;" id="annual-pnl-card">
-        <div class="card-title">P&amp;L réalisé par année</div>
-        <div id="annual-pnl-body" style="overflow-x:auto;"></div>
+      <div class="card">
+        <div class="card-title"><span>Rendement par actif</span><span class="card-sub">actifs entièrement fermés uniquement</span></div>
+        <div id="asset-returns-body" style="overflow-x:auto;"></div>
       </div>
     </div>
 
@@ -736,22 +697,10 @@
       <button id="cash-type-retrait" onclick="setCashType('retrait')">Retrait</button>
       <button id="cash-type-transfert" onclick="setCashType('transfert')">Transfert</button>
     </div>
-    <div style="margin-bottom:20px;">
-      <div style="font-size:10px;font-weight:600;color:var(--text3);text-transform:uppercase;letter-spacing:0.8px;margin-bottom:8px;">Montant</div>
-      <div style="display:flex;gap:8px;">
-        <input type="number" id="cash-input" placeholder="0.00" style="flex:3;font-size:15px;padding:10px 12px;" oninput="updateCashPreview()" />
-        <select id="cash-currency-input" onchange="updateCashPreview()" style="flex:1;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:10px 12px;color:var(--text2);font-size:12px;font-family:var(--mono);cursor:pointer;appearance:none;outline:none;">
-          <option value="USD">USD</option><option value="CAD">CAD</option><option value="EUR">EUR</option>
-          <option value="CHF">CHF</option><option value="GBP">GBP</option><option value="JPY">JPY</option>
-          <option value="AUD">AUD</option><option value="NZD">NZD</option>
-        </select>
-      </div>
-      <div style="font-size:11px;color:var(--text3);margin-top:6px;font-family:var(--mono);" id="cash-convert-hint"></div>
-    </div>
     <!-- F3: Type de compte (dépôt seulement) -->
     <div id="cash-account-wrap" style="margin-bottom:16px;">
       <div id="cash-account-label" style="font-size:10px;font-weight:600;color:var(--text3);text-transform:uppercase;letter-spacing:0.8px;margin-bottom:8px;">Type de compte</div>
-      <select id="cash-account-type" style="width:100%;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:10px 12px;color:var(--text2);font-size:12px;font-family:var(--mono);cursor:pointer;appearance:none;outline:none;">
+      <select id="cash-account-type" onchange="onCashAccountChange()" style="width:100%;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:10px 12px;color:var(--text2);font-size:12px;font-family:var(--mono);cursor:pointer;appearance:none;outline:none;">
         <option value="">— Sélectionner (requis)</option>
         <option value="CELI (CAD)">CELI (CAD)</option>
         <option value="CELI (USD)">CELI (USD)</option>
@@ -773,7 +722,7 @@
     </div>
     <div id="cash-dest-wrap" style="margin-bottom:16px;display:none;">
       <div style="font-size:10px;font-weight:600;color:var(--text3);text-transform:uppercase;letter-spacing:0.8px;margin-bottom:8px;">Vers le compte</div>
-      <select id="cash-account-dest" style="width:100%;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:10px 12px;color:var(--text2);font-size:12px;font-family:var(--mono);cursor:pointer;appearance:none;outline:none;">
+      <select id="cash-account-dest" onchange="updateCashPreview()" style="width:100%;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:10px 12px;color:var(--text2);font-size:12px;font-family:var(--mono);cursor:pointer;appearance:none;outline:none;">
         <option value="">— Compte destination (requis)</option>
         <option value="CELI (CAD)">CELI (CAD)</option>
         <option value="CELI (USD)">CELI (USD)</option>
@@ -795,6 +744,19 @@
       <div style="font-size:11px;color:var(--text3);margin-top:6px;">Le profit réinvesti reste du profit, le capital reste du capital. Ni le benchmark ni le rendement (TWR) ne sont affectés.</div>
     </div>
     <div style="margin-bottom:16px;">
+      <div style="font-size:10px;font-weight:600;color:var(--text3);text-transform:uppercase;letter-spacing:0.8px;margin-bottom:8px;">Montant</div>
+      <div style="display:flex;gap:8px;">
+        <input type="number" id="cash-input" placeholder="0.00" style="flex:3;font-size:15px;padding:10px 12px;" oninput="updateCashPreview()" />
+        <button type="button" id="cash-max-btn" class="btn-ghost" onclick="cashUseMax()" style="display:none;padding:0 14px;font-size:11px;font-weight:600;" title="Vide le compte choisi : tout son cash disponible">Max</button>
+        <select id="cash-currency-input" onchange="updateCashPreview()" style="flex:1;background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:10px 12px;color:var(--text2);font-size:12px;font-family:var(--mono);cursor:pointer;appearance:none;outline:none;">
+          <option value="USD">USD</option><option value="CAD">CAD</option><option value="EUR">EUR</option>
+          <option value="CHF">CHF</option><option value="GBP">GBP</option><option value="JPY">JPY</option>
+          <option value="AUD">AUD</option><option value="NZD">NZD</option>
+        </select>
+      </div>
+      <div style="font-size:11px;color:var(--text3);margin-top:6px;font-family:var(--mono);" id="cash-convert-hint"></div>
+    </div>
+    <div style="margin-bottom:16px;">
       <div style="font-size:10px;font-weight:600;color:var(--text3);text-transform:uppercase;letter-spacing:0.8px;margin-bottom:8px;">Date</div>
       <input type="date" id="cash-date" style="width:100%;padding:10px 12px;font-size:12px;" />
     </div>
@@ -804,7 +766,8 @@
       <input type="text" id="cash-note" placeholder="Ex: frais de subsistance, achat voiture…" style="width:100%;padding:10px 12px;font-size:12px;" />
     </div>
     <div style="background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin-bottom:20px;font-family:var(--mono);font-size:12px;color:var(--text2);">
-      Solde actuel : <span id="cash-preview-current">—</span>
+      <div id="cash-preview-acct" style="display:none;margin-bottom:4px;"></div>
+      Cash total : <span id="cash-preview-current">—</span>
     </div>
     <div style="display:flex;gap:10px;">
       <button class="btn" style="flex:1;padding:10px;" onclick="updateCash()">Confirmer</button>
